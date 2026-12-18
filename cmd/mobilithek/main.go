@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/jeroentrappers/mobilithek-cli/internal/api"
 	"github.com/jeroentrappers/mobilithek-cli/internal/auth"
+	"github.com/jeroentrappers/mobilithek-cli/internal/browser"
 )
 
 var version = "dev"
@@ -30,7 +32,7 @@ var version = "dev"
 const usage = `mobilithek — command-line client for mobilithek.info
 
 Usage:
-  mobilithek login                         log in with your Mobilithek account (browser)
+  mobilithek login [-paste]                log in with your Mobilithek account (browser)
   mobilithek logout                        forget the stored session
   mobilithek whoami                        show the logged-in user
 
@@ -183,8 +185,9 @@ func (a *app) printJSON(v any) error {
 // ---- login -------------------------------------------------------------------
 
 func (a *app) login(ctx context.Context, args []string) error {
-	fs := newFlags("login", "")
-	noBrowser := fs.Bool("no-browser", false, "only print the login address, don't open a browser")
+	fs := newFlags("login", "[-paste]")
+	paste := fs.Bool("paste", false, "don't drive a browser: print the login address and paste the final address back")
+	noBrowser := fs.Bool("no-browser", false, "with -paste: only print the login address, don't open a browser")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
@@ -196,19 +199,25 @@ func (a *app) login(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	u := l.AuthURL()
-	fmt.Fprintf(os.Stderr, "1. Open this address and log in to Mobilithek:\n\n   %s\n\n", u)
-	if !*noBrowser {
-		openBrowser(u)
+
+	var redirect string
+	if !*paste {
+		redirect, err = a.loginWithBrowser(ctx, l)
+		if errors.Is(err, browser.ErrNoBrowser) {
+			fmt.Fprintf(os.Stderr, "%v\nFalling back to pasting the address.\n\n", err)
+			*paste = true
+		} else if err != nil {
+			return err
+		}
 	}
-	fmt.Fprintf(os.Stderr, "2. After logging in, the browser shows a \"not found\" error. That is expected:\n")
-	fmt.Fprintf(os.Stderr, "   its address (%s?state=…&code=…) holds the login code.\n", auth.RedirectURI)
-	fmt.Fprint(os.Stderr, "   Copy the full address from the address bar and paste it here: ")
-	line, err := a.stdin.ReadString('\n')
-	if err != nil && strings.TrimSpace(line) == "" {
-		return fmt.Errorf("no address pasted")
+	if *paste {
+		redirect, err = a.loginByPaste(l, !*noBrowser)
+		if err != nil {
+			return err
+		}
 	}
-	code, err := l.CodeFromRedirect(line)
+
+	code, err := l.CodeFromRedirect(redirect)
 	if err != nil {
 		return err
 	}
@@ -219,12 +228,42 @@ func (a *app) login(ctx context.Context, args []string) error {
 	if err := a.store.Save(tok); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "\nLogged in. Session stored in %s", a.store.Path)
+	fmt.Fprintf(os.Stderr, "Logged in. Session stored in %s", a.store.Path)
 	if !tok.RefreshExpiry.IsZero() {
 		fmt.Fprintf(os.Stderr, " (renewable until %s while in use)", tok.RefreshExpiry.Local().Format("2006-01-02 15:04"))
 	}
 	fmt.Fprintln(os.Stderr)
 	return nil
+}
+
+// loginWithBrowser opens a dedicated browser window and captures the
+// redirect itself. The window keeps its own profile next to the token file,
+// so Mobilithek can remember the sign-in between logins.
+func (a *app) loginWithBrowser(ctx context.Context, l *auth.Login) (string, error) {
+	path, err := browser.Find()
+	if err != nil {
+		return "", err
+	}
+	profile := filepath.Join(filepath.Dir(a.store.Path), "browser-profile")
+	fmt.Fprintln(os.Stderr, "Log in to Mobilithek in the browser window that opens; it closes by itself when you're done.")
+	return browser.CaptureRedirect(ctx, path, profile, l.AuthURL(), auth.RedirectURI)
+}
+
+func (a *app) loginByPaste(l *auth.Login, open bool) (string, error) {
+	u := l.AuthURL()
+	fmt.Fprintf(os.Stderr, "1. Open this address and log in to Mobilithek:\n\n   %s\n\n", u)
+	if open {
+		openBrowser(u)
+	}
+	fmt.Fprintf(os.Stderr, "2. After logging in, the browser shows a \"not found\" error. That is expected:\n")
+	fmt.Fprintf(os.Stderr, "   its address (%s?state=…&code=…) holds the login code.\n", auth.RedirectURI)
+	fmt.Fprint(os.Stderr, "   Copy the full address from the address bar and paste it here: ")
+	line, err := a.stdin.ReadString('\n')
+	if err != nil && strings.TrimSpace(line) == "" {
+		return "", fmt.Errorf("no address pasted")
+	}
+	fmt.Fprintln(os.Stderr)
+	return line, nil
 }
 
 func openBrowser(u string) {

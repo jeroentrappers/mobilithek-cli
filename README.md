@@ -24,16 +24,24 @@ no dependencies beyond the Go standard library.
 mobilithek login
 ```
 
-This opens the normal Mobilithek login page in your browser. After you log in,
-the browser lands on `https://mobilithek.info/auth/realms/MDP/cli-callback?...`
-and shows a "not found" error — that is expected. Copy that address from the
-address bar and paste it into the terminal. The CLI never sees your password.
+This opens a browser window on the normal Mobilithek login page. Log in, and
+the window closes by itself; the CLI never sees your password.
 
-The portal does not allow device-code login or redirects to localhost, which
-is why the address has to be pasted. The session is stored in
-`~/.config/mobilithek/token.json` (mode 0600; override with
-`MOBILITHEK_TOKEN_FILE`) and renewed automatically while it is in use, within
-the limits Mobilithek sets for web sessions. `mobilithek logout` removes it.
+The portal does not allow device-code login or redirects to localhost, so the
+CLI starts Chrome (or Chromium, Edge, Brave) with a debugging port on
+127.0.0.1 and catches the final redirect itself. The window uses its own
+profile next to the session file, so Mobilithek can remember your sign-in
+between logins. Set `MOBILITHEK_BROWSER` to choose the browser.
+
+Without a Chrome-family browser, or over SSH, use `mobilithek login -paste`:
+open the printed address anywhere, log in, and paste back the address the
+browser ends up on (`https://mobilithek.info/auth/realms/MDP/cli-callback?...`,
+which shows a "not found" error — that is expected).
+
+The session is stored in `~/.config/mobilithek/token.json` (mode 0600;
+override with `MOBILITHEK_TOKEN_FILE`) and renewed automatically while it is
+in use, within the limits Mobilithek sets for web sessions.
+`mobilithek logout` removes it.
 
 ## Use
 
